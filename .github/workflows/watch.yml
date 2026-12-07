@@ -1,0 +1,52 @@
+name: TSMC reservation watcher
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tsmc-reservation-watcher-${{ vars.TARGET_DATE || '2027-01-09' }}
+  cancel-in-progress: false
+
+jobs:
+  check-availability:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TARGET_DATE: ${{ vars.TARGET_DATE || '2027-01-09' }}
+      HEADLESS: "true"
+      STATE_FILE: .state/notifications.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('requirements.txt') }}
+      - name: Install Python dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Install Chromium
+        run: python -m playwright install --with-deps chromium
+      - uses: actions/cache/restore@v4
+        with:
+          path: .state/
+          key: tsmc-notified-${{ vars.TARGET_DATE || '2027-01-09' }}
+      - name: Check reservation availability
+        id: check
+        env:
+          EMAIL_USER: ${{ secrets.EMAIL_USER }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+        run: python watcher.py --once --headless
+      - uses: actions/cache/save@v4
+        if: steps.check.outputs.notification_sent == 'true'
+        with:
+          path: .state/
+          key: tsmc-notified-${{ vars.TARGET_DATE || '2027-01-09' }}
