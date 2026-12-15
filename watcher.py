@@ -7,7 +7,7 @@ import smtplib
 import sys
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,6 +25,12 @@ DEFAULT_STATE_FILE = Path(".state/notifications.json")
 
 class WatcherError(RuntimeError):
     pass
+
+
+def log(message: str, *, error: bool = False) -> None:
+    timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    stream = sys.stderr if error else sys.stdout
+    print(f"[{timestamp}] {message}", file=stream, flush=True)
 
 
 @dataclass(frozen=True)
@@ -257,27 +263,39 @@ def write_action_output(notification_sent: bool) -> None:
 
 
 def check_once(page: Page, target: date, state_file: Path) -> bool:
+    log(f"Checking availability for {target}.")
     slots = inspect_target_date(page, target)
     if not slots:
-        print(f"No matching Mandarin/English slots with 2+ seats on {target}.")
+        log(f"No matching Mandarin/English slots with 2+ seats on {target}.")
         write_action_output(False)
         return False
 
     for slot in slots:
-        print(
+        log(
             f"{slot.time}: {slot.language} tour, "
             f"{slot.remaining_seats} spot(s) remaining"
         )
     if notification_already_sent(state_file, target):
-        print("An availability notification was already sent for this date.")
+        log("An availability notification was already sent for this date.")
         write_action_output(False)
         return False
 
     send_email(target, slots)
     save_notification_state(state_file, target)
-    print("Availability email sent.")
+    log("Availability email sent.")
     write_action_output(True)
     return True
+
+
+def run_browser_check(
+    playwright: Any, target: date, state_file: Path, *, headless: bool
+) -> bool:
+    browser = playwright.chromium.launch(headless=headless)
+    try:
+        page = browser.new_page()
+        return check_once(page, target, state_file)
+    finally:
+        browser.close()
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -304,12 +322,20 @@ def parse_arguments() -> argparse.Namespace:
         action="store_true",
         help="Run one check and exit instead of polling continuously.",
     )
-    parser.add_argument(
+    display_mode = parser.add_mutually_exclusive_group()
+    display_mode.add_argument(
         "--headless",
+        dest="headless",
         action="store_true",
-        default=os.environ.get("HEADLESS", "").lower() == "true",
-        help="Run Chromium without opening a window.",
+        help="Run Chromium without opening a window (the default).",
     )
+    display_mode.add_argument(
+        "--headed",
+        dest="headless",
+        action="store_false",
+        help="Show the Chromium window for debugging.",
+    )
+    parser.set_defaults(headless=os.environ.get("HEADLESS", "true").lower() == "true")
     parser.add_argument(
         "--test-email",
         action="store_true",
@@ -335,36 +361,36 @@ def main() -> int:
                 test_mode=True,
             )
         except WatcherError as error:
-            print(f"Watcher error: {error}", file=sys.stderr)
+            log(f"Watcher error: {error}", error=True)
             return 1
-        print(f"Test email sent to {os.environ['EMAIL_TO']}.")
+        log(f"Test email sent to {os.environ['EMAIL_TO']}.")
         return 0
 
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
-        print(
+        log(
             "Playwright is required. Install requirements.txt and run "
             "'python -m playwright install chromium'.",
-            file=sys.stderr,
+            error=True,
         )
         return 1
 
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=arguments.headless)
-            try:
-                page = browser.new_page()
-                while True:
-                    check_once(page, arguments.target_date, arguments.state_file)
-                    if arguments.once:
-                        break
-                    print(f"Checking again in {arguments.interval_minutes} minutes.")
-                    time.sleep(arguments.interval_minutes * 60)
-            finally:
-                browser.close()
+            while True:
+                run_browser_check(
+                    playwright,
+                    arguments.target_date,
+                    arguments.state_file,
+                    headless=arguments.headless,
+                )
+                if arguments.once:
+                    break
+                log(f"Checking again in {arguments.interval_minutes} minutes.")
+                time.sleep(arguments.interval_minutes * 60)
     except WatcherError as error:
-        print(f"Watcher error: {error}", file=sys.stderr)
+        log(f"Watcher error: {error}", error=True)
         write_action_output(False)
         return 1
     return 0

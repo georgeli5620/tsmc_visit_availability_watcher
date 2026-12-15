@@ -3,13 +3,15 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from watcher import (
     TourSlot,
     WatcherError,
     matching_slots,
     notification_already_sent,
+    parse_arguments,
+    run_browser_check,
     save_notification_state,
     send_email,
     target_cell_position,
@@ -115,6 +117,57 @@ class EmailTests(unittest.TestCase):
         self.assertIn("TEST:", email["Subject"])
         self.assertIn("This is a test email only", email.get_content())
         self.assertIn("No reservation availability was checked", email.get_content())
+
+
+class ArgumentParsingTests(unittest.TestCase):
+    @patch("sys.argv", ["watcher.py"])
+    @patch.dict(os.environ, {}, clear=True)
+    def test_headless_mode_is_the_default(self) -> None:
+        self.assertTrue(parse_arguments().headless)
+
+    @patch("sys.argv", ["watcher.py", "--headed"])
+    @patch.dict(os.environ, {}, clear=True)
+    def test_headed_mode_can_be_enabled_for_debugging(self) -> None:
+        self.assertFalse(parse_arguments().headless)
+
+
+class BrowserLifecycleTests(unittest.TestCase):
+    @patch("watcher.check_once", return_value=False)
+    def test_closes_browser_after_unavailable_result(self, check_once) -> None:
+        playwright = MagicMock()
+
+        result = run_browser_check(
+            playwright, date(2027, 1, 9), Path("state.json"), headless=False
+        )
+
+        self.assertFalse(result)
+        playwright.chromium.launch.assert_called_once_with(headless=False)
+        check_once.assert_called_once()
+        playwright.chromium.launch.return_value.close.assert_called_once()
+
+    @patch("watcher.check_once", return_value=True)
+    def test_closes_browser_after_available_result(self, check_once) -> None:
+        playwright = MagicMock()
+
+        result = run_browser_check(
+            playwright, date(2027, 1, 9), Path("state.json"), headless=False
+        )
+
+        self.assertTrue(result)
+        check_once.assert_called_once()
+        playwright.chromium.launch.return_value.close.assert_called_once()
+
+    @patch("watcher.check_once", side_effect=RuntimeError("test failure"))
+    def test_closes_browser_when_check_raises(self, check_once) -> None:
+        playwright = MagicMock()
+
+        with self.assertRaisesRegex(RuntimeError, "test failure"):
+            run_browser_check(
+                playwright, date(2027, 1, 9), Path("state.json"), headless=True
+            )
+
+        check_once.assert_called_once()
+        playwright.chromium.launch.return_value.close.assert_called_once()
 
 
 if __name__ == "__main__":

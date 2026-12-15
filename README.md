@@ -22,11 +22,15 @@ export EMAIL_TO="address-to-notify"
 export EMAIL_APP_PASSWORD="your-gmail-app-password"
 ```
 
-Start continuous monitoring (Chromium opens visibly):
+Start continuous monitoring (Chromium runs headlessly by default, without opening a window):
 
 ```sh
 python3 watcher.py
 ```
+
+The browser is closed after each check and while the watcher waits for the next
+interval. Log messages include the local timestamp and UTC offset. Pass `--headed`
+to show Chromium during a check while debugging.
 
 Run just one check:
 
